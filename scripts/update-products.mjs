@@ -1,6 +1,6 @@
 // 自動更新產品系列：由官網篩選器讀取「系列」名稱，合併入 products.json
 // 規則：只新增，唔自動刪除。官網已經冇嘅系列會記入 notOnSite，等你自己決定隱唔隱藏。
-// 喺 GitHub Actions 入面跑（Node 20+，唔需要安裝任何套件）。
+// 喺 GitHub Actions 入面跑（Node 22+，唔需要安裝任何套件）。
 
 import { readFile, writeFile, appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
@@ -23,49 +23,110 @@ const SOURCES = {
 const LABEL = { samsonite: 'Samsonite', at: 'American Tourister', luggage: '行李箱', backpack: '背囊', bag: '袋' };
 const NEW_KEEP_DAYS = 60;
 
-// ── 由網頁 HTML 抽取系列名稱 ─────────────────────────────────────────────
-// 官網篩選器連結格式：...?prefn1=collection&prefv1=LITE-BOX%20ALU
+// 一種唔得就試下一種（有啲網站對唔同 User-Agent 會俾唔同內容）
+const USER_AGENTS = [
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+  'Mozilla/5.0 (compatible; pronunciation-trainer-updater/1.0)',
+];
+
+// ── 由網頁內容抽取系列名稱 ─────────────────────────────────────────────
+// 官網篩選器連結：...?prefn1=collection&prefv1=LITE-BOX%20ALU
+// 兼容幾種常見寫法：&amp; / \u0026 / &amp;amp; / 整段被網址編碼（%3D、%26）
+function cleanName(raw) {
+  let v = raw.replace(/\+/g, ' ');
+  try { v = decodeURIComponent(v); } catch { return null; }
+  if (/%[0-9a-f]{2}/i.test(v)) { try { v = decodeURIComponent(v); } catch { /* 保持原樣 */ } }
+  v = v.replace(/\s+/g, ' ').trim().toUpperCase();
+  return v || null;
+}
+
 export function parseCollections(html) {
-  const re = /prefn(\d+)=collection(?:&amp;|&)prefv\1=([^"'&<>\s)#]+)/gi;
+  let t = html.replace(/\\u0026/gi, '&').replace(/&#0*38;|&#x0*26;/gi, '&');
+  for (let i = 0; i < 3 && /&amp;/i.test(t); i++) t = t.replace(/&amp;/gi, '&');
+
   const names = new Set();
-  for (const m of html.matchAll(re)) {
-    let name;
-    try { name = decodeURIComponent(m[2].replace(/\+/g, ' ')); } catch { continue; }
-    name = name.replace(/\s+/g, ' ').trim().toUpperCase();
-    if (name) names.add(name);
+  const plain = /prefn(\d+)=collection&prefv\1=([^"'&<>\s)#\\]+)/gi;
+  const encoded = /prefn(\d+)%3Dcollection%26prefv\1%3D([^"'<>\s)#\\]+?)(?=%26|["'<>\s)#\\&]|$)/gi;
+  for (const re of [plain, encoded]) {
+    for (const m of t.matchAll(re)) {
+      const n = cleanName(m[2]);
+      if (n) names.add(n);
+    }
   }
   return [...names];
 }
 
-// ── 合併邏輯 ──────────────────────────────────────────────────────────────
 export function sortNames(list) {
   return [...list].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
 }
 
-async function fetchHtml(url) {
+// ── 讀取網頁 ──────────────────────────────────────────────────────────────
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function fetchOnce(url, ua) {
   // 測試用：MOCK_BASE 會將網址換成本機模擬伺服器
   if (process.env.MOCK_BASE) url = process.env.MOCK_BASE + new URL(url).pathname;
   let lastErr;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const res = await fetch(url, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
-          'Accept': 'text/html,application/xhtml+xml',
-          'Accept-Language': 'zh-HK,zh;q=0.9,en;q=0.8',
-        },
+        headers: { 'User-Agent': ua, 'Accept': 'text/html,application/xhtml+xml', 'Accept-Language': 'zh-HK,zh;q=0.9,en;q=0.8' },
         signal: AbortSignal.timeout(30000),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return await res.text();
+      const text = await res.text();
+      const info = { status: res.status, url: res.url, text };
+      if (!res.ok) {
+        const err = Object.assign(new Error(`HTTP ${res.status}`), { info });
+        if (res.status >= 500 || res.status === 429) { lastErr = err; await sleep(attempt * 2000); continue; }
+        throw err;
+      }
+      return info;
     } catch (e) {
+      if (e.info && e.info.status < 500 && e.info.status !== 429) throw e;
       lastErr = e;
-      await new Promise(r => setTimeout(r, attempt * 2000));
+      await sleep(attempt * 2000);
     }
   }
   throw lastErr;
 }
 
+async function readCategory(url) {
+  let lastInfo = null, lastError = null;
+  for (const ua of USER_AGENTS) {
+    try {
+      const info = await fetchOnce(url, ua);
+      lastInfo = info;
+      const names = parseCollections(info.text);
+      if (names.length) return { names, info };
+    } catch (e) {
+      lastError = e;
+      if (e.info) lastInfo = e.info;
+    }
+  }
+  return { names: [], info: lastInfo, error: lastError };
+}
+
+// 失敗時列出診斷資料，方便睇出官網俾咗啲咩內容
+export function diagnose(info) {
+  if (!info) return '（冇收到任何網頁內容）';
+  const t = info.text || '';
+  const count = re => (t.match(re) || []).length;
+  const title = ((t.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '(冇 title)').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const snippets = [];
+  for (const re of [/prefv/i, /collection/i, /系列/]) {
+    const i = t.search(re);
+    if (i >= 0) snippets.push(`[${re.source} 附近] ` + t.slice(Math.max(0, i - 100), i + 140).replace(/\s+/g, ' '));
+  }
+  return [
+    `HTTP ${info.status}，最終網址：${info.url}`,
+    `網頁長度：${t.length} 字元，title：${title}`,
+    `出現次數：collection=${count(/collection/gi)}，prefn=${count(/prefn/gi)}，prefv=${count(/prefv/gi)}，系列=${count(/系列/g)}，` +
+      `access denied/captcha/robot 字眼=${count(/access denied|captcha|robot|unusual traffic|forbidden/gi)}`,
+    ...(snippets.length ? snippets : ['（頁面入面搵唔到 prefv / collection / 系列 呢啲字）']),
+  ].join('\n');
+}
+
+// ── 主程式 ────────────────────────────────────────────────────────────────
 async function main() {
   const data = JSON.parse(await readFile(FILE, 'utf8'));
   data.added ??= {};
@@ -74,21 +135,21 @@ async function main() {
   const today = new Date().toISOString().slice(0, 10);
   const lines = ['## 產品系列自動更新結果', ''];
   const problems = [];
+  const diags = [];
   let changed = false;
 
   for (const brand of Object.keys(SOURCES)) {
     data.notOnSite[brand] ??= {};
     for (const cat of Object.keys(SOURCES[brand])) {
       const tag = `${LABEL[brand]} ${LABEL[cat]}`;
-      let found;
-      try {
-        found = parseCollections(await fetchHtml(SOURCES[brand][cat]));
-      } catch (e) {
-        problems.push(`${tag}：讀取網頁失敗（${e.message}）`);
-        continue;
-      }
+      const { names: found, info, error } = await readCategory(SOURCES[brand][cat]);
+
       if (found.length === 0) {
-        problems.push(`${tag}：網頁讀到但搵唔到任何系列（官網結構可能改咗），今次唔更新呢個分類`);
+        problems.push(error
+          ? `${tag}：讀取網頁失敗（${error.message}）`
+          : `${tag}：網頁讀到但搵唔到任何系列（官網結構可能改咗），今次唔更新呢個分類`);
+        diags.push({ tag, text: diagnose(info) });
+        await sleep(1500);
         continue;
       }
 
@@ -112,7 +173,7 @@ async function main() {
       lines.push(added.length ? `- ✅ 新增 ${added.length} 個：${added.join('、')}` : '- 冇新增');
       if (missing.length) lines.push(`- ⚠️ 官網暫時搵唔到（仍保留喺 app）${missing.length} 個：${missing.join('、')}`);
       lines.push('');
-      await new Promise(r => setTimeout(r, 1500));
+      await sleep(1500);
     }
   }
 
@@ -129,6 +190,7 @@ async function main() {
 
   if (problems.length) {
     lines.push('### ❌ 出現問題', ...problems.map(p => `- ${p}`), '');
+    for (const d of diags) lines.push(`<details><summary>診斷資料：${d.tag}</summary>`, '', '```', d.text, '```', '', '</details>', '');
   }
   const summary = lines.join('\n');
   console.log(summary);
@@ -140,3 +202,4 @@ async function main() {
 
 // 直接執行先跑 main（俾測試可以 import parseCollections）
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+
