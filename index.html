@@ -123,6 +123,50 @@ let ADDED = {}, UPDATED = null;
 const listOf = (brand,cat) => (DATA[brand]?.[cat]||[]).filter(p=>!HIDDEN.has(p));
 const isNewItem = (brand,cat,name) => { const d=ADDED[`${brand}|${cat}|${name}`]; return !!d && (Date.now()-new Date(d).getTime()) < 30*864e5; };
 
+// ── 語音朗讀輔助（處理 Android／內置瀏覽器常見問題）──────────────
+const TTS_OK = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
+let VOICES = [];
+function loadVoices(){ try{ VOICES = window.speechSynthesis.getVoices() || []; }catch(e){} }
+if(TTS_OK){
+  loadVoices();
+  try{ window.speechSynthesis.addEventListener("voiceschanged", loadVoices); }
+  catch(e){ try{ window.speechSynthesis.onvoiceschanged = loadVoices; }catch(_){} }
+}
+const enVoice = () => VOICES.find(v=>/^en[-_]US$/i.test(v.lang)) || VOICES.find(v=>/^en/i.test(v.lang)) || null;
+function stopSpeech(){ try{ if(TTS_OK) window.speechSynthesis.cancel(); }catch(e){} }
+const IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent||"") || (navigator.platform==="MacIntel" && navigator.maxTouchPoints>1);
+const IN_APP = /FBAN|FBAV|Instagram|Line\/|MicroMessenger|WeChat/i.test(navigator.userAgent||"");
+
+const SOUND_TIPS = {
+  ios: {
+    zh: ["撥開機身側面嘅靜音掣（睇唔到橙色位）。iPhone 喺靜音模式下，網頁朗讀通常冇聲","按側邊音量鍵加大音量","用 Safari 開啟，唔好喺 WhatsApp／Facebook／WeChat 內置瀏覽器開","仍然冇聲：設定 → 輔助使用 → 語音內容 → 聲音 → 英文，下載一個英文聲音"],
+    en: ["Flip the silent switch on the side of the phone so the orange is hidden — web speech is usually muted in silent mode","Turn up the volume with the side buttons","Open in Safari, not inside WhatsApp / Facebook / WeChat in-app browsers","Still silent: Settings → Accessibility → Spoken Content → Voices → English, and download an English voice"],
+  },
+  android: {
+    zh: ["加大「媒體音量」（唔係鈴聲音量）","用 Chrome 開啟，唔好喺 Facebook／Line／WeChat 內置瀏覽器開","設定 → 搜尋「文字轉語音」→ 預設引擎揀「Google 語音服務」→ 語言揀英文（美國）並下載語音資料（路徑因手機品牌略有不同）","做完後完全關閉 Chrome，再重新打開本頁"],
+    en: ["Turn up the Media volume (not the ringtone volume)","Open in Chrome, not inside Facebook / Line / WeChat in-app browsers","Settings → search 'Text-to-speech' → set Google Speech Services as the engine → choose English (US) and download the voice data (path varies by brand)","Fully close Chrome, then reopen this page"],
+  },
+};
+function SoundHelp({onClose,lang,setLang,color}){
+  const [os,setOs]=useState(/Android/i.test(navigator.userAgent||"")?"android":"ios");
+  const T=(zh,en)=>lang==="zh"?zh:en;
+  return h("div",{onClick:onClose,style:{position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",zIndex:100,display:"flex",alignItems:"flex-end",justifyContent:"center"}},
+    h("div",{onClick:e=>e.stopPropagation(),style:{background:"#fff",borderRadius:"20px 20px 0 0",width:"100%",maxWidth:540,padding:"0 0 28px",maxHeight:"92vh",overflowY:"auto"}},
+      h("div",{style:{display:"flex",alignItems:"center",padding:"16px 20px 0"}},
+        h("div",{style:{flex:1}},
+          h("div",{style:{fontSize:18,fontWeight:700,color:"#111"}},T("🔇 聽唔到發音？","🔇 No sound?")),
+          h("div",{style:{fontSize:12,color:"#999",marginTop:2}},T("逐樣試下","Try these one by one"))),
+        h("button",{onClick:onClose,style:{background:"#f0f0f0",border:"none",borderRadius:"50%",width:30,height:30,cursor:"pointer",fontSize:16,color:"#666"}},"×")),
+      h("div",{style:{display:"flex",gap:6,padding:"12px 20px"}},
+        ["zh","en"].map(l=>h("button",{key:l,onClick:()=>setLang(l),style:{padding:"5px 16px",borderRadius:16,border:`1.5px solid ${lang===l?color:"#e0e0e0"}`,background:lang===l?color:"#fff",color:lang===l?"#fff":"#666",cursor:"pointer",fontSize:12,fontWeight:600}},l==="zh"?"中文":"English"))),
+      h("div",{style:{display:"flex",margin:"0 20px 16px",background:"#f5f5f5",borderRadius:10,padding:3}},
+        [["ios","🍎 iPhone / iPad"],["android","🤖 Android"]].map(([k,l])=>h("button",{key:k,onClick:()=>setOs(k),style:{flex:1,padding:"8px 0",border:"none",cursor:"pointer",fontSize:13,fontWeight:600,borderRadius:8,background:os===k?"#fff":"transparent",color:os===k?"#111":"#888",boxShadow:os===k?"0 1px 4px rgba(0,0,0,0.1)":"none"}},l))),
+      h("div",{style:{padding:"0 20px"}},
+        SOUND_TIPS[os][lang].map((t,i)=>h("div",{key:i,style:{display:"flex",gap:12,marginBottom:14,alignItems:"flex-start"}},
+          h("div",{style:{width:26,height:26,borderRadius:"50%",background:color,color:"#fff",display:"flex",alignItems:"center",justifyContent:"center",fontSize:12,fontWeight:700,flexShrink:0}},i+1),
+          h("div",{style:{fontSize:14,color:"#111",lineHeight:1.5}},t))))));
+}
+
 const gp = n => PH[n] || n.toLowerCase().replace(/-/g," ");
 
 function norm(s){return s.toLowerCase().replace(/[^a-z0-9 ]/g," ").replace(/\s+/g," ").trim();}
@@ -268,28 +312,49 @@ function App(){
   const tC=products.reduce((s,n)=>s+gs(n).correct,0);
   const mas=products.filter(n=>{const s=gs(n);return s.attempts>=2&&s.correct/s.attempts>=0.8;}).length;
   const [showInstall,setShowInstall]=useState(false);
+  const [showSoundHelp,setShowSoundHelp]=useState(false);
+  const [speechMsg,setSpeechMsg]=useState(null);
   const [lang,setLang]=useState("zh");
 
   const speak=(name,rate=0.82)=>{
-    window.speechSynthesis.cancel();
+    if(!TTS_OK){setSpeechMsg("unsupported");return;}
+    const synth=window.speechSynthesis;
+    stopSpeech();
     if(playing===name&&rate===0.82){setPlaying(null);return;}
     // 用音標文字讀出，避免 Android TTS 逐個字母串
     const u=new SpeechSynthesisUtterance(gp(name));
-    u.lang="en-US";u.rate=rate;
-    u.onend=()=>setPlaying(null);u.onerror=()=>setPlaying(null);
-    setPlaying(name);window.speechSynthesis.speak(u);
+    const v=IS_IOS?null:enVoice(); if(v) u.voice=v;
+    u.lang=(v&&v.lang)||"en-US"; u.rate=rate; u.volume=1;
+    u.onend=()=>setPlaying(null);
+    u.onerror=e=>{ setPlaying(null); const k=e&&e.error; if(k&&k!=="canceled"&&k!=="interrupted") setSpeechMsg(k); };
+    window.__utter=u;   // 保持引用，避免被瀏覽器回收而中途冇聲
+    setSpeechMsg(null); setPlaying(name);
+    const go=()=>{ try{ if(synth.paused) synth.resume(); synth.speak(u); }catch(e){ setPlaying(null); setSpeechMsg("failed"); } };
+    // iPhone Safari 要喺撳掣嗰一刻即刻讀；Android Chrome 則相反，cancel() 後即刻 speak() 會冇聲，所以要延遲少少
+    if(IS_IOS) go(); else setTimeout(go,80);
+    setTimeout(()=>setPlaying(p=>p===name?null:p),6000);   // 保險：一直冇聲都唔會永遠停喺「播放中」
   };
-  useEffect(()=>()=>window.speechSynthesis.cancel(),[]);
+  useEffect(()=>()=>stopSpeech(),[]);
+
+  const bannerText = speechMsg==="unsupported" ? "呢個瀏覽器唔支援語音朗讀，請改用 Chrome（Android）或 Safari（iPhone）。"
+    : speechMsg ? (["language-unavailable","voice-unavailable","synthesis-failed","failed"].includes(speechMsg)
+        ? "部手機搵唔到可用嘅英文語音，所以讀唔出聲。" : `發音出現問題（${speechMsg}）。`)
+    : IN_APP ? "你而家用緊 App 內置瀏覽器（例如 Facebook／Line／WeChat），可能會冇聲。請用 Chrome 或 Safari 開啟。" : null;
+  const bannerEl = bannerText && h("div",{style:{background:"#fff7ed",borderBottom:"1px solid #fed7aa",color:"#9a3412",fontSize:12,padding:"8px 16px",display:"flex",gap:8,alignItems:"center"}},
+    h("span",null,"🔇"), h("span",{style:{flex:1}},bannerText),
+    h("button",{onClick:()=>setShowSoundHelp(true),style:{background:"#fff",border:"1.5px solid #fdba74",borderRadius:12,padding:"3px 10px",cursor:"pointer",color:"#9a3412",fontSize:11,fontWeight:700}},"點算？"));
 
   const s=o=>Object.assign({},o); // style helper
 
   return h("div",{style:{minHeight:"100vh",background:"#f0f0ee"}},
     showInstall&&h(InstallModal,{onClose:()=>setShowInstall(false),lang,setLang,color}),
+    showSoundHelp&&h(SoundHelp,{onClose:()=>setShowSoundHelp(false),lang,setLang,color}),
     // Header
     h("div",{style:{background:color,transition:"background 0.3s"}},
       h("div",{style:{maxWidth:740,margin:"0 auto",padding:"16px 16px 0"}},
         h("div",{style:{display:"flex",alignItems:"center",marginBottom:6}},
           h("div",{style:{color:"rgba(255,255,255,0.4)",fontSize:9,letterSpacing:4,textTransform:"uppercase",fontFamily:"monospace",flex:1}},"Product Pronunciation Trainer"),
+          h("button",{onClick:()=>setShowSoundHelp(true),style:{background:"rgba(255,255,255,0.15)",border:"1.5px solid rgba(255,255,255,0.35)",borderRadius:16,padding:"3px 10px",cursor:"pointer",color:"#fff",fontSize:11,fontWeight:600,marginRight:6}},"🔇 聽唔到聲？"),
           h("button",{onClick:()=>setShowInstall(true),
             style:{background:"rgba(255,255,255,0.15)",border:"1.5px solid rgba(255,255,255,0.35)",
               borderRadius:16,padding:"3px 10px",cursor:"pointer",color:"#fff",fontSize:11,fontWeight:600}},
@@ -298,7 +363,7 @@ function App(){
         // Brand row
         h("div",{style:{display:"flex",alignItems:"center",gap:8,marginBottom:10}},
           Object.entries(BRANDS).map(([k,b])=>
-            h("button",{key:k,onClick:()=>{setBrand(k);setSearch("");window.speechSynthesis.cancel();setPlaying(null);},
+            h("button",{key:k,onClick:()=>{setBrand(k);setSearch("");stopSpeech();setPlaying(null);},
               style:{padding:"4px 12px",border:`1.5px solid rgba(255,255,255,${brand===k?0.7:0.3})`,borderRadius:20,cursor:"pointer",
                 background:brand===k?"rgba(255,255,255,0.18)":"transparent",
                 color:"#fff",fontSize:12,fontWeight:brand===k?700:400}},b.label)
@@ -309,7 +374,7 @@ function App(){
         // Cat + mode tabs
         h("div",{style:{display:"flex",gap:2,alignItems:"flex-end"}},
           CATS.map(c=>
-            h("button",{key:c.key,onClick:()=>{setCat(c.key);setSearch("");setPlaying(null);window.speechSynthesis.cancel();},
+            h("button",{key:c.key,onClick:()=>{setCat(c.key);setSearch("");setPlaying(null);stopSpeech();},
               style:{padding:"7px 12px",border:"none",cursor:"pointer",fontSize:12,fontWeight:600,
                 borderRadius:"6px 6px 0 0",marginRight:1,
                 background:cat===c.key?"rgba(255,255,255,0.95)":"rgba(255,255,255,0.1)",
@@ -328,6 +393,7 @@ function App(){
         )
       )
     ),
+    bannerEl,
     mode==="browse"
       ? h(BrowseMode,{products:filtered,search,setSearch,color,playing,speak,getScore:gs,isNew:name=>isNewItem(brand,cat,name),updated:UPDATED})
       : h(PracticeMode,{products,color,brand,cat,speak,scores,setScores,scoreKey:sk})
@@ -427,7 +493,7 @@ function PracticeMode({products,color,brand,cat,speak,scores,setScores,scoreKey}
   };
 
   const start=()=>{
-    window.speechSynthesis.cancel();
+    stopSpeech();
     try{recRef.current?.abort();}catch(e){}
     setPhase("countdown");setCountdown(3);setScore(null);setHeard("");setHint(false);setErr(null);
     let c=3;
