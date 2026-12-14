@@ -1,5 +1,5 @@
 {
-  "updated": null,
+  "updated": "2026-12-14",
   "samsonite": {
     "luggage": [
       "73H",
@@ -60,24 +60,34 @@
     "backpack": [
       "4PACK",
       "ABBEY",
+      "ABERDEEN",
+      "AQUARIUS",
       "AUDRINA",
+      "BAXLEY",
       "BE-HER",
+      "BEYOND-LITE",
       "BIRNIE",
       "BIZ2GO",
       "CARLEIGH",
+      "CARMONT",
       "CITYSCAPE II",
+      "CLASSIC 2",
       "ELLWOOD",
       "ENCOMPASS-WOMENS",
       "ENDERBY",
       "EVERY-TIME 2",
       "GANNERS",
+      "GARDE 2.0",
       "JEFFERY",
       "KARISSA EVO",
+      "LITE-GEO",
       "LOCHHILL",
       "LORNNE",
       "LYNDON",
       "MARSTON 2",
+      "MARSTON 3",
       "MOVE 4",
+      "MOVE 5.0",
       "NEW STREAMLITE",
       "NOBERT",
       "ONGOING",
@@ -189,13 +199,21 @@
       "SQUASEM"
     ],
     "backpack": [
+      "ACTIV8",
+      "BRETT",
+      "CARTER",
       "CARTER 2",
-      "RILEY",
-      "URBAN GROOVE",
-      "TAKE2CABIN",
-      "ROADER",
       "CITY DRIFT",
-      "ACTIV8"
+      "DAYBREAK",
+      "LITTLE CARTER",
+      "RILEY",
+      "ROADER",
+      "RUBIO",
+      "SEGNO",
+      "TAKE2CABIN",
+      "URBAN GROOVE",
+      "URBAN GROOVE +",
+      "ZORK"
     ],
     "bag": [
       "CARTER 2",
@@ -204,6 +222,64 @@
       "TAKE2CABIN"
     ]
   },
-  "added": {},
-  "notOnSite": {}
+  "added": {
+    "samsonite|backpack|ABERDEEN": "2026-12-14",
+    "samsonite|backpack|AQUARIUS": "2026-12-14",
+    "samsonite|backpack|BAXLEY": "2026-12-14",
+    "samsonite|backpack|BEYOND-LITE": "2026-12-14",
+    "samsonite|backpack|CARMONT": "2026-12-14",
+    "samsonite|backpack|CLASSIC 2": "2026-12-14",
+    "samsonite|backpack|GARDE 2.0": "2026-12-14",
+    "samsonite|backpack|LITE-GEO": "2026-12-14",
+    "samsonite|backpack|MARSTON 3": "2026-12-14",
+    "samsonite|backpack|MOVE 5.0": "2026-12-14",
+    "at|backpack|BRETT": "2026-12-14",
+    "at|backpack|CARTER": "2026-12-14",
+    "at|backpack|DAYBREAK": "2026-12-14",
+    "at|backpack|LITTLE CARTER": "2026-12-14",
+    "at|backpack|RUBIO": "2026-12-14",
+    "at|backpack|SEGNO": "2026-12-14",
+    "at|backpack|URBAN GROOVE +": "2026-12-14",
+    "at|backpack|ZORK": "2026-12-14"
+  },
+  "notOnSite": {
+    "samsonite": {
+      "backpack": [
+        "4PACK",
+        "ABBEY",
+        "AUDRINA",
+        "BE-HER",
+        "BIRNIE",
+        "CARLEIGH",
+        "ELLWOOD",
+        "ENCOMPASS-WOMENS",
+        "ENDERBY",
+        "EVERY-TIME 2",
+        "GANNERS",
+        "LORNNE",
+        "LYNDON",
+        "MOVE 4",
+        "NEW STREAMLITE",
+        "NOBERT",
+        "OPENROAD",
+        "PLANTPACK 10",
+        "PRUDENCE ECO",
+        "SBL RE.CLASSIC",
+        "TILLOU",
+        "URBANIX",
+        "VALERIE",
+        "VECTURA EVO",
+        "VICKSON"
+      ]
+    },
+    "at": {
+      "backpack": [
+        "ACTIV8",
+        "CARTER 2",
+        "CITY DRIFT",
+        "ROADER",
+        "URBAN GROOVE"
+      ]
+    }
+  }
 }
