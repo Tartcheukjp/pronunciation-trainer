@@ -7,20 +7,20 @@ import { pathToFileURL } from 'node:url';
 
 const FILE = new URL('../products.json', import.meta.url);
 
+// 背囊分類由兩個頁面合併而成：背囊頁 + 袋頁
 const SOURCES = {
   samsonite: {
-    luggage:  'https://www.samsonite.com.hk/zh/%E8%A1%8C%E6%9D%8E%E7%AE%B1/',
-    backpack: 'https://www.samsonite.com.hk/zh/%E8%83%8C%E5%9B%8A/',
-    bag:      'https://www.samsonite.com.hk/zh/%E8%A2%8B/',
+    luggage:  ['https://www.samsonite.com.hk/zh/%E8%A1%8C%E6%9D%8E%E7%AE%B1/'],
+    backpack: ['https://www.samsonite.com.hk/zh/%E8%83%8C%E5%9B%8A/', 'https://www.samsonite.com.hk/zh/%E8%A2%8B/'],
   },
   at: {
-    luggage:  'https://www.americantourister.com.hk/zh/luggage/all-size/',
-    backpack: 'https://www.americantourister.com.hk/zh/backpacks/all-size/',
-    bag:      'https://www.americantourister.com.hk/zh/bags/all-type/',
+    luggage:  ['https://www.americantourister.com.hk/zh/luggage/all-size/'],
+    backpack: ['https://www.americantourister.com.hk/zh/backpacks/all-size/', 'https://www.americantourister.com.hk/zh/bags/all-type/'],
   },
 };
+const PART_LABEL = ['背囊頁', '袋頁'];
 
-const LABEL = { samsonite: 'Samsonite', at: 'American Tourister', luggage: '行李箱', backpack: '背囊', bag: '袋' };
+const LABEL = { samsonite: 'Samsonite', at: 'American Tourister', luggage: '行李箱', backpack: '背囊／袋' };
 const NEW_KEEP_DAYS = 60;
 
 // 一種唔得就試下一種（有啲網站對唔同 User-Agent 會俾唔同內容）
@@ -58,6 +58,47 @@ export function parseCollections(html) {
 
 export function sortNames(list) {
   return [...list].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+}
+
+// MOVE 3 同 MOVE 3.0 當同一款：比對時去掉版本號尾嘅 ".0"
+export const canon = n => n.replace(/(\d+)\.0\b/g, '$1').replace(/\s+/g, ' ').trim();
+const hasDotZero = n => /\d\.0\b/.test(n);
+
+// 合併多個清單並去重；同一款有兩種寫法時，保留有「.0」嗰個（官網新寫法）
+export function mergeNames(...lists) {
+  const m = new Map();
+  for (const l of lists) for (const n of (l || [])) {
+    const k = canon(n), cur = m.get(k);
+    if (!cur) m.set(k, n); else if (!hasDotZero(cur) && hasDotZero(n)) m.set(k, n);
+  }
+  return sortNames([...m.values()]);
+}
+
+// 將舊格式（分開「背囊」同「袋」）轉成新格式（袋併入背囊），同時去重。重複執行唔會再改動。
+export function migrate(data) {
+  let changed = false;
+  data.added ??= {};
+  data.notOnSite ??= {};
+  for (const brand of Object.keys(SOURCES)) {
+    const d = (data[brand] ??= {});
+    for (const cat of ['luggage', 'backpack']) {
+      const before = JSON.stringify(d[cat] ?? []);
+      const merged = cat === 'backpack' ? mergeNames(d.backpack, d.bag) : mergeNames(d.luggage);
+      if (JSON.stringify(merged) !== before) changed = true;
+      d[cat] = merged;
+    }
+    if ('bag' in d) { delete d.bag; changed = true; }
+    if (data.notOnSite[brand] && 'bag' in data.notOnSite[brand]) { delete data.notOnSite[brand].bag; changed = true; }
+  }
+  for (const key of Object.keys(data.added)) {
+    const [b, c, ...rest] = key.split('|');
+    if (c !== 'bag') continue;
+    const nk = `${b}|backpack|${rest.join('|')}`;
+    data.added[nk] ??= data.added[key];
+    delete data.added[key];
+    changed = true;
+  }
+  return changed;
 }
 
 // ── 讀取網頁 ──────────────────────────────────────────────────────────────
@@ -129,51 +170,65 @@ export function diagnose(info) {
 // ── 主程式 ────────────────────────────────────────────────────────────────
 async function main() {
   const data = JSON.parse(await readFile(FILE, 'utf8'));
-  data.added ??= {};
-  data.notOnSite ??= {};
+  let changed = migrate(data);
 
   const today = new Date().toISOString().slice(0, 10);
   const lines = ['## 產品系列自動更新結果', ''];
   const problems = [];
   const diags = [];
-  let changed = false;
 
   for (const brand of Object.keys(SOURCES)) {
     data.notOnSite[brand] ??= {};
     for (const cat of Object.keys(SOURCES[brand])) {
       const tag = `${LABEL[brand]} ${LABEL[cat]}`;
-      const { names: found, info, error } = await readCategory(SOURCES[brand][cat]);
+      const urls = SOURCES[brand][cat];
+      const foundAll = [];
+      let failedParts = 0;
 
-      if (found.length === 0) {
-        problems.push(error
-          ? `${tag}：讀取網頁失敗（${error.message}）`
-          : `${tag}：網頁讀到但搵唔到任何系列（官網結構可能改咗），今次唔更新呢個分類`);
-        diags.push({ tag, text: diagnose(info) });
+      for (const [i, url] of urls.entries()) {
+        const part = urls.length > 1 ? `（${PART_LABEL[i]}）` : '';
+        const { names, info, error } = await readCategory(url);
+        if (names.length === 0) {
+          failedParts++;
+          problems.push(error
+            ? `${tag}${part}：讀取網頁失敗（${error.message}）`
+            : `${tag}${part}：網頁讀到但搵唔到任何系列（官網結構可能改咗或者呢頁冇系列篩選器）`);
+          diags.push({ tag: tag + part, text: diagnose(info) });
+        } else {
+          foundAll.push(...names);
+        }
         await sleep(1500);
-        continue;
       }
 
+      const found = mergeNames(foundAll);
+      if (found.length === 0) continue;
+
       const existing = data[brand][cat] ?? [];
-      const added = found.filter(n => !existing.includes(n));
-      const missing = existing.filter(n => !found.includes(n));
+      const existingKeys = new Set(existing.map(canon));
+      const foundKeys = new Set(found.map(canon));
+      const added = found.filter(n => !existingKeys.has(canon(n)));
 
       if (added.length) {
-        data[brand][cat] = sortNames([...existing, ...added]);
+        data[brand][cat] = mergeNames(existing, added);
         for (const n of added) data.added[`${brand}|${cat}|${n}`] = today;
         changed = true;
       }
-      const prevMissing = JSON.stringify(data.notOnSite[brand][cat] ?? []);
-      const nowMissing = sortNames(missing);
-      if (JSON.stringify(nowMissing) !== prevMissing) {
-        data.notOnSite[brand][cat] = nowMissing;
-        changed = true;
+
+      // 只有全部頁面都讀到，先更新「官網搵唔到」清單（讀到一半會誤報）
+      let missing = null;
+      if (failedParts === 0) {
+        missing = existing.filter(n => !foundKeys.has(canon(n)));
+        const nowMissing = sortNames(missing);
+        if (JSON.stringify(nowMissing) !== JSON.stringify(data.notOnSite[brand][cat] ?? [])) {
+          data.notOnSite[brand][cat] = nowMissing;
+          changed = true;
+        }
       }
 
-      lines.push(`### ${tag}（官網 ${found.length} 個系列）`);
+      lines.push(`### ${tag}（官網 ${found.length} 個系列${failedParts ? `，有 ${failedParts} 頁讀唔到` : ''}）`);
       lines.push(added.length ? `- ✅ 新增 ${added.length} 個：${added.join('、')}` : '- 冇新增');
-      if (missing.length) lines.push(`- ⚠️ 官網暫時搵唔到（仍保留喺 app）${missing.length} 個：${missing.join('、')}`);
+      if (missing && missing.length) lines.push(`- ⚠️ 官網暫時搵唔到（仍保留喺 app）${missing.length} 個：${missing.join('、')}`);
       lines.push('');
-      await sleep(1500);
     }
   }
 
