@@ -172,18 +172,22 @@ const enVoice = () =>
 function stopSpeech(){ try{ if(TTS_OK) window.speechSynthesis.cancel(); }catch(e){} }
 const IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent||"") || (navigator.platform==="MacIntel" && navigator.maxTouchPoints>1);
 const SILENT_WAV = "data:audio/wav;base64,UklGRrQBAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YZABAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA";
-let SILENT_AUDIO = null;
+let SILENT_AUDIO = null, SILENT_TIMER = null;
+// 「靜音模式都要有聲」開關（預設開），記喺呢部手機嘅瀏覽器
+const iosSilentOK = () => { try{ return localStorage.getItem("pt_silent_ok") !== "0"; }catch(e){ return true; } };
 function unlockIOSAudio(){            // 令朗讀唔受 iPhone 靜音掣影響（同播歌、播片一樣）
-  if(!IS_IOS) return;
-  try{ if(navigator.audioSession) navigator.audioSession.type = "playback"; }catch(e){}
+  if(!IS_IOS || !iosSilentOK()) return;
+  // 已經啟動就唔好重來：每撳一次都切換音訊類別會令 iPhone 變慢、偶爾唔讀
+  try{ if(navigator.audioSession && navigator.audioSession.type !== "playback") navigator.audioSession.type = "playback"; }catch(e){}
   try{
-    if(!SILENT_AUDIO){ SILENT_AUDIO = new Audio(SILENT_WAV); SILENT_AUDIO.setAttribute("playsinline",""); }
-    SILENT_AUDIO.currentTime = 0;
-    const p = SILENT_AUDIO.play(); if(p && p.catch) p.catch(()=>{});
+    if(!SILENT_AUDIO){ SILENT_AUDIO = new Audio(SILENT_WAV); SILENT_AUDIO.loop = true; SILENT_AUDIO.setAttribute("playsinline",""); }
+    if(SILENT_AUDIO.paused){ const p = SILENT_AUDIO.play(); if(p && p.catch) p.catch(()=>{}); slog("iOS：啟動靜音模式支援"); }
   }catch(e){}
+  clearTimeout(SILENT_TIMER); SILENT_TIMER = setTimeout(releaseIOSAudio, 30000);   // 30 秒冇操作就放手，唔好長期霸住音訊
 }
-function releaseIOSAudio(){           // 錄音前還原，免得影響咪高峰
+function releaseIOSAudio(){           // 錄音前、閒置、或者關閉開關時還原
   if(!IS_IOS) return;
+  clearTimeout(SILENT_TIMER); SILENT_TIMER = null;
   try{ if(navigator.audioSession) navigator.audioSession.type = "auto"; }catch(e){}
   try{ if(SILENT_AUDIO) SILENT_AUDIO.pause(); }catch(e){}
 }
@@ -201,6 +205,7 @@ const SOUND_TIPS = {
 };
 function SoundHelp({onClose,lang,setLang,color,onTest}){
   const [os,setOs]=useState(/Android/i.test(navigator.userAgent||"")?"android":"ios");
+  const [silentOn,setSilentOn]=useState(iosSilentOK());
   const [,setTick]=useState(0);
   useEffect(()=>{const id=setInterval(()=>setTick(t=>t+1),500);return()=>clearInterval(id);},[]);
   const T=(zh,en)=>lang==="zh"?zh:en;
@@ -219,6 +224,13 @@ function SoundHelp({onClose,lang,setLang,color,onTest}){
         SOUND_TIPS[os][lang].map((t,i)=>h("div",{key:i,style:{display:"flex",gap:12,marginBottom:14,alignItems:"flex-start"}},
           h("div",{style:{width:26,height:26,borderRadius:"50%",background:color,color:"#fff",display:"flex",alignItems:"center",justifyContent:"center",fontSize:12,fontWeight:700,flexShrink:0}},i+1),
           h("div",{style:{fontSize:14,color:"#111",lineHeight:1.5}},t)))),
+      IS_IOS&&h("label",{style:{display:"flex",alignItems:"flex-start",gap:10,padding:"0 20px 14px",fontSize:13,color:"#333",lineHeight:1.5,cursor:"pointer"}},
+        h("input",{type:"checkbox",checked:silentOn,style:{marginTop:3,width:18,height:18,flexShrink:0},onChange:e=>{
+          const v=e.target.checked; setSilentOn(v);
+          try{ localStorage.setItem("pt_silent_ok", v?"1":"0"); }catch(_){}
+          if(!v) releaseIOSAudio();
+        }}),
+        h("span",null,T("🔔 靜音模式都要有聲音。如果你唔使靜音，而覺得 iPhone 反應慢或者有時唔讀，請取消剔選","🔔 Play sound even in silent mode. If you do not use silent mode and the app feels slow or sometimes skips words, untick this"))),
       h("div",{style:{padding:"4px 20px 0"}},
         h("button",{onClick:onTest,style:{width:"100%",padding:"11px",fontSize:14,fontWeight:700,background:color,color:"#fff",border:"none",borderRadius:10,cursor:"pointer"}},T("🔊 試聽發音（C-LITE）","🔊 Test sound (C-LITE)")),
         h("div",{style:{fontSize:12,color:"#999",margin:"14px 0 4px"}},T("診斷紀錄（試聽後仍然冇聲，請截圖畀我睇）","Diagnostic log (screenshot this if still silent)")),
@@ -391,7 +403,7 @@ function App(){
     const myId=(window.__speakId=(window.__speakId||0)+1);
     const text=gp(name), t0=performance.now(), ms=()=>"+"+Math.round(performance.now()-t0)+"ms";
     let started=false, retried=false;
-    slog(`撳 ${name} → 讀「${text}」｜speaking=${synth.speaking} pending=${synth.pending} paused=${synth.paused}${busy?"｜先取消上一句":""}`);
+    slog(`撳 ${name} → 讀「${text}」｜speaking=${synth.speaking} pending=${synth.pending} paused=${synth.paused}${busy?"｜先取消上一句":""}${IS_IOS?"｜iOS靜音支援="+(iosSilentOK()?"開":"關"):""}`);
     // 用音標文字讀出，避免 Android TTS 逐個字母串
     const make=()=>{
       const u=new SpeechSynthesisUtterance(text);
@@ -407,8 +419,8 @@ function App(){
     if(busy) stopSpeech();
     setSpeechMsg(null); setPlaying(name);
     const first=make();
-    // iPhone Safari 要喺撳掣嗰一刻即刻讀；其他瀏覽器如果啱啱 cancel 過，要等 250ms 先讀
-    if(busy&&!IS_IOS) setTimeout(()=>go(first),250); else go(first);
+    // 冇嘢讀緊：撳掣嗰一刻即刻讀（iPhone 要求）。如果啱啱 cancel 過：iPhone 等 200ms、其他等 250ms，否則會被吞
+    if(busy) setTimeout(()=>go(first), IS_IOS?200:250); else go(first);
     // 保險：Chrome 偶爾會靜靜雞吞咗發音。1.5 秒仲未開始讀，就取消後重試一次
     setTimeout(()=>{
       if(started||retried||window.__speakId!==myId) return;
