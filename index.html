@@ -147,7 +147,18 @@ const isNewItem = (brand,cat,name) => { const d=ADDED[`${brand}|${cat}|${canon(n
 // ── 語音朗讀輔助（處理 Android／內置瀏覽器常見問題）──────────────
 const TTS_OK = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
 let VOICES = [];
-function loadVoices(){ try{ VOICES = window.speechSynthesis.getVoices() || []; }catch(e){} }
+const SPEECH_LOG = [];
+function slog(msg){ const t=new Date(); SPEECH_LOG.push(t.toTimeString().slice(0,8)+"."+String(t.getMilliseconds()).padStart(3,"0")+" "+msg); if(SPEECH_LOG.length>60) SPEECH_LOG.shift(); }
+let LAST_VOICE_COUNT = -1;
+function loadVoices(){
+  try{ VOICES = window.speechSynthesis.getVoices() || []; }catch(e){}
+  if(VOICES.length!==LAST_VOICE_COUNT){
+    LAST_VOICE_COUNT=VOICES.length;
+    const en=VOICES.filter(v=>/^en/i.test(v.lang));
+    const pick=en.find(v=>/^en[-_]US$/i.test(v.lang)&&v.localService)||en.find(v=>/^en[-_]US$/i.test(v.lang))||en[0];
+    slog(`語音清單：共 ${VOICES.length} 個，英文 ${en.length} 個；會用：${pick?pick.name+(pick.localService?"（本機）":"（線上）"):"（預設）"}`);
+  }
+}
 if(TTS_OK){
   loadVoices();
   try{ window.speechSynthesis.addEventListener("voiceschanged", loadVoices); }
@@ -188,8 +199,10 @@ const SOUND_TIPS = {
     en: ["Turn up the Media volume (not the ringtone volume)","Open in Chrome, not inside Facebook / Line / WeChat in-app browsers","Settings → search 'Text-to-speech' → set Google Speech Services as the engine → choose English (US) and download the voice data (path varies by brand)","Fully close Chrome, then reopen this page"],
   },
 };
-function SoundHelp({onClose,lang,setLang,color}){
+function SoundHelp({onClose,lang,setLang,color,onTest}){
   const [os,setOs]=useState(/Android/i.test(navigator.userAgent||"")?"android":"ios");
+  const [,setTick]=useState(0);
+  useEffect(()=>{const id=setInterval(()=>setTick(t=>t+1),500);return()=>clearInterval(id);},[]);
   const T=(zh,en)=>lang==="zh"?zh:en;
   return h("div",{onClick:onClose,style:{position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",zIndex:100,display:"flex",alignItems:"flex-end",justifyContent:"center"}},
     h("div",{onClick:e=>e.stopPropagation(),style:{background:"#fff",borderRadius:"20px 20px 0 0",width:"100%",maxWidth:540,padding:"0 0 28px",maxHeight:"92vh",overflowY:"auto"}},
@@ -205,7 +218,12 @@ function SoundHelp({onClose,lang,setLang,color}){
       h("div",{style:{padding:"0 20px"}},
         SOUND_TIPS[os][lang].map((t,i)=>h("div",{key:i,style:{display:"flex",gap:12,marginBottom:14,alignItems:"flex-start"}},
           h("div",{style:{width:26,height:26,borderRadius:"50%",background:color,color:"#fff",display:"flex",alignItems:"center",justifyContent:"center",fontSize:12,fontWeight:700,flexShrink:0}},i+1),
-          h("div",{style:{fontSize:14,color:"#111",lineHeight:1.5}},t))))));
+          h("div",{style:{fontSize:14,color:"#111",lineHeight:1.5}},t)))),
+      h("div",{style:{padding:"4px 20px 0"}},
+        h("button",{onClick:onTest,style:{width:"100%",padding:"11px",fontSize:14,fontWeight:700,background:color,color:"#fff",border:"none",borderRadius:10,cursor:"pointer"}},T("🔊 試聽發音（C-LITE）","🔊 Test sound (C-LITE)")),
+        h("div",{style:{fontSize:12,color:"#999",margin:"14px 0 4px"}},T("診斷紀錄（試聽後仍然冇聲，請截圖畀我睇）","Diagnostic log (screenshot this if still silent)")),
+        h("pre",{style:{background:"#111",color:"#9f9",fontSize:11,padding:10,borderRadius:8,maxHeight:170,overflow:"auto",whiteSpace:"pre-wrap",wordBreak:"break-all",margin:0}},
+          SPEECH_LOG.slice(-14).join("\n")||T("（未有紀錄，請先撳「試聽發音」）","(empty — press Test sound first)")))));
 }
 
 // 練習模式評分：除咗發音文字，仲「完全相符」接受以下寫法（唔會用模糊比對，免得 ark／art 都當啱）
@@ -366,35 +384,40 @@ function App(){
   const speak=(name,rate=0.82)=>{
     if(!TTS_OK){setSpeechMsg("unsupported");return;}
     const synth=window.speechSynthesis;
-    stopSpeech();
-    if(playing===name&&rate===0.82){setPlaying(null);return;}
+    loadVoices();   // 每次重新攞語音清單，避免用到過期嘅語音物件
+    // 只有仲喺度讀（或排緊隊）先需要 cancel。冇嘢讀嘅時候 cancel() 反而會令 Chrome／Edge 吞咗下一句
+    const busy=!!(synth.speaking||synth.pending);
     unlockIOSAudio();   // iPhone：靜音模式都要聽到（一定要喺撳掣嗰一刻、speak 之前）
     const myId=(window.__speakId=(window.__speakId||0)+1);
+    const text=gp(name), t0=performance.now(), ms=()=>"+"+Math.round(performance.now()-t0)+"ms";
     let started=false, retried=false;
+    slog(`撳 ${name} → 讀「${text}」｜speaking=${synth.speaking} pending=${synth.pending} paused=${synth.paused}${busy?"｜先取消上一句":""}`);
     // 用音標文字讀出，避免 Android TTS 逐個字母串
     const make=()=>{
-      const u=new SpeechSynthesisUtterance(gp(name));
+      const u=new SpeechSynthesisUtterance(text);
       const v=IS_IOS?null:enVoice(); if(v) u.voice=v;
       u.lang=(v&&v.lang)||"en-US"; u.rate=rate; u.volume=1;
-      u.onstart=()=>{started=true;};
-      u.onend=()=>setPlaying(p=>p===name?null:p);
-      u.onerror=e=>{ setPlaying(p=>p===name?null:p); const k=e&&e.error; if(k&&k!=="canceled"&&k!=="interrupted") setSpeechMsg(k); };
+      u.onstart=()=>{started=true; slog("onstart "+ms());};
+      u.onend=()=>{ slog("onend "+ms()); setPlaying(p=>p===name?null:p); };
+      u.onerror=e=>{ const k=e&&e.error; slog("onerror "+k+" "+ms()); setPlaying(p=>p===name?null:p); if(k&&k!=="canceled"&&k!=="interrupted") setSpeechMsg(k); };
       window.__utter=u;   // 保持引用，避免被瀏覽器回收而中途冇聲
       return u;
     };
-    const go=u=>{ try{ if(synth.paused) synth.resume(); synth.speak(u); }catch(e){ setPlaying(null); setSpeechMsg("failed"); } };
+    const go=u=>{ try{ if(!IS_IOS||synth.paused) synth.resume(); synth.speak(u); slog("speak() 已呼叫 "+ms()); }catch(e){ slog("speak() 出錯："+e.message); setPlaying(null); setSpeechMsg("failed"); } };
+    if(busy) stopSpeech();
     setSpeechMsg(null); setPlaying(name);
-    // iPhone Safari 要喺撳掣嗰一刻即刻讀；Android／Windows Chrome 則相反，cancel() 後即刻 speak() 有機會冇聲，所以延遲少少
     const first=make();
-    if(IS_IOS) go(first); else setTimeout(()=>go(first),80);
+    // iPhone Safari 要喺撳掣嗰一刻即刻讀；其他瀏覽器如果啱啱 cancel 過，要等 250ms 先讀
+    if(busy&&!IS_IOS) setTimeout(()=>go(first),250); else go(first);
     // 保險：Chrome 偶爾會靜靜雞吞咗發音。1.5 秒仲未開始讀，就取消後重試一次
     setTimeout(()=>{
       if(started||retried||window.__speakId!==myId) return;
-      retried=true; stopSpeech();
+      retried=true; slog("1.5 秒仍未開始讀，重試一次"); stopSpeech();
       const again=make(); setTimeout(()=>go(again),100);
     },1500);
     setTimeout(()=>setPlaying(p=>p===name?null:p),6000);   // 保險：一直冇聲都唔會永遠停喺「播放中」
   };
+
   useEffect(()=>()=>stopSpeech(),[]);
 
   const bannerText = speechMsg==="unsupported" ? "呢個瀏覽器唔支援語音朗讀，請改用 Chrome（Android）或 Safari（iPhone）。"
@@ -409,7 +432,7 @@ function App(){
 
   return h("div",{style:{minHeight:"100vh",background:"#f0f0ee"}},
     showInstall&&h(InstallModal,{onClose:()=>setShowInstall(false),lang,setLang,color}),
-    showSoundHelp&&h(SoundHelp,{onClose:()=>setShowSoundHelp(false),lang,setLang,color}),
+    showSoundHelp&&h(SoundHelp,{onClose:()=>setShowSoundHelp(false),lang,setLang,color,onTest:()=>speak("C-LITE")}),
     // Header
     h("div",{style:{background:color,transition:"background 0.3s"}},
       h("div",{style:{maxWidth:740,margin:"0 auto",padding:"16px 16px 0"}},
